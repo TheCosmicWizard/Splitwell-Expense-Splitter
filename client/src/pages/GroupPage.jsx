@@ -15,6 +15,8 @@ export default function GroupPage() {
   const [bal, setBal] = useState({ balances: {}, settlements: [] });
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(null);
+  const [deleting, setDeleting] = useState(null);
 
   const loadExpenses = useCallback(async (page = 1) => {
     const { data } = await api.get(`/groups/${id}/expenses`, { params: { page, limit: 10 } });
@@ -48,19 +50,46 @@ export default function GroupPage() {
     setBal(b.data);
   });
 
-  const remove = run(async (expenseId) => {
-    if (!window.confirm('Delete this entry? Balances will be recalculated.')) return;
-    await api.delete(`/groups/${id}/expenses/${expenseId}`);
-    refresh();
-  });
+  const remove = async (expenseId) => {
+    setError('');
+    setDeleting(expenseId);
+    try {
+      await api.delete(`/groups/${id}/expenses/${expenseId}`);
+      setConfirmDelete(null);
+      await refresh();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setDeleting(null);
+    }
+  };
 
-  const settle = run(async (s) => {
-    await api.post(`/groups/${id}/payments`, s);
-    refresh();
-  });
+  const settle = async (s) => {
+    setError('');
+    try {
+      await api.post(`/groups/${id}/payments`, s);
+      await refresh();
+      return true;
+    } catch (err) {
+      setError(errorMessage(err));
+      return false;
+    }
+  };
 
   if (!group) return error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>;
   const name = (uid) => group.members.find((m) => m._id === uid)?.name ?? 'Former member';
+  const historyGroups = expenses.reduce((groups, expense) => {
+    const date = new Date(expense.date);
+    const key = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+    if (!groups[key]) {
+      groups[key] = {
+        label: date.toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }),
+        entries: [],
+      };
+    }
+    groups[key].entries.push(expense);
+    return groups;
+  }, {});
 
   return (
     <>
@@ -80,23 +109,52 @@ export default function GroupPage() {
         </div>
         <section className="panel">
           <h2>History</h2>
-          {expenses.length === 0 && <p className="muted">No expenses yet. Add the first one.</p>}
-          <ul className="history">
-            {expenses.map((e) => (
-              <li key={e._id}>
-                <div>
-                  <strong>{e.type === 'payment' ? `${name(e.paidBy)} paid ${name(e.splits[0]?.user)}` : e.description}</strong>
-                  <div className="muted small">
-                    {e.type === 'expense' && `${name(e.paidBy)} paid · `}{new Date(e.date).toLocaleDateString('en-IN')}
-                  </div>
-                </div>
-                <div className="right">
-                  <span className="amt">{formatINR(e.amount)}</span>
-                  <button className="link" onClick={() => remove(e._id)} aria-label={`Delete ${e.description}`}>Delete</button>
-                </div>
-              </li>
-            ))}
-          </ul>
+          {expenses.length === 0 && <p className="muted">No entries yet. Add an expense to start your group history.</p>}
+          {Object.entries(historyGroups).map(([date, groupEntries]) => (
+            <section className="history-group" key={date}>
+              <h3 className="history-date">{groupEntries.label}</h3>
+              <ul className="history">
+                {groupEntries.entries.map((e) => {
+                  const payment = e.type === 'payment';
+                  const description = payment
+                    ? `${name(e.paidBy)} paid ${name(e.splits[0]?.user)}`
+                    : e.description;
+                  return (
+                    <li className={`history-item ${payment ? 'history-payment' : 'history-expense'}`} key={e._id}>
+                      <div>
+                        <strong>{description}</strong>
+                        <div className="muted small">
+                          {payment ? 'Settle-up payment' : `${name(e.paidBy)} paid`}
+                        </div>
+                      </div>
+                      <div className="right">
+                        <span className="amt">{formatINR(e.amount)}</span>
+                        {confirmDelete === e._id ? (
+                          <span className="inline-confirm">
+                            <span className="muted small">Delete this entry?</span>
+                            <button type="button" className="primary" disabled={deleting === e._id} onClick={() => remove(e._id)}>
+                              {deleting === e._id ? 'Deleting…' : 'Confirm'}
+                            </button>
+                            <button type="button" className="link" disabled={deleting === e._id} onClick={() => setConfirmDelete(null)}>Cancel</button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="link"
+                            disabled={deleting !== null}
+                            onClick={() => setConfirmDelete(e._id)}
+                            aria-label={`Delete ${description}`}
+                          >
+                            Delete
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
           {paging.page < paging.pages && <button onClick={() => loadExpenses(paging.page + 1)}>Load more</button>}
         </section>
       </div>
